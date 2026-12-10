@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Publish a timed movement, then stop. Speeds are m/s and rad/s."""
+import argparse
+import math
+import signal
+import time
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from geometry_msgs.msg import Twist
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--linear', type=float, default=0.15)
+    parser.add_argument('--angular', type=float, default=0.0)
+    parser.add_argument('--duration', type=float, default=3.0)
+    args = parser.parse_args()
+    if not all(math.isfinite(v) for v in (args.linear, args.angular, args.duration)) or args.duration <= 0:
+        parser.error('Gunakan angka finite dan duration > 0.')
+    rclpy.init()
+    node = rclpy.create_node('robot_move')
+    pub = node.create_publisher(Twist, '/cmd_vel', 10)
+    command = Twist()
+    command.linear.x = args.linear
+    command.angular.z = args.angular
+    try:
+        deadline = time.monotonic() + 5.0
+        while pub.get_subscription_count() == 0 and time.monotonic() < deadline:
+            rclpy.spin_once(node, timeout_sec=0.1)
+        if pub.get_subscription_count() == 0:
+            raise RuntimeError('Controller belum aktif. Jalankan gazebo.launch.py dahulu.')
+        deadline = time.monotonic() + args.duration
+        while rclpy.ok() and time.monotonic() < deadline:
+            pub.publish(command)
+            rclpy.spin_once(node, timeout_sec=0.05)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if rclpy.ok():
+            for _ in range(5):
+                pub.publish(Twist())
+                time.sleep(0.05)
+        node.destroy_node()
+        if rclpy.ok(): rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

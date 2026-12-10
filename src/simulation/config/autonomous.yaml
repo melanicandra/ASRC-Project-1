@@ -1,0 +1,6 @@
+# Simulation-only defaults; independent from strategy/config/autonomous.yaml.
+simulation:
+  ros__parameters:
+    course: a
+    speed: 0.10
+    gap_waypoint_assist: true

@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Relay /cmd_vel to Gazebo with velocity limits and a command timeout."""
+import math
+import signal
+import time
+import rclpy
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from geometry_msgs.msg import Twist
+
+
+class Controller(Node):
+    def __init__(self):
+        super().__init__('robot_controller')
+        self.timeout = self.declare_parameter('command_timeout', 0.5).value
+        self.linear_limit = self.declare_parameter('linear_limit', 0.3).value
+        self.angular_limit = self.declare_parameter('angular_limit', 1.5).value
+        self.command = Twist()
+        self.received = -math.inf
+        self.publisher = self.create_publisher(Twist, '/robot/cmd_vel', 10)
+        self.subscription = self.create_subscription(Twist, '/cmd_vel', self.receive, 10)
+        self.timer = self.create_timer(0.05, self.update)
+
+    def receive(self, message):
+        command = Twist()
+        if math.isfinite(message.linear.x) and math.isfinite(message.angular.z):
+            command.linear.x = max(-self.linear_limit, min(self.linear_limit, message.linear.x))
+            command.angular.z = max(-self.angular_limit, min(self.angular_limit, message.angular.z))
+        self.command = command
+        self.received = time.monotonic()
+
+    def update(self):
+        self.publisher.publish(self.command if time.monotonic() - self.received < self.timeout else Twist())
+
+
+def main():
+    rclpy.init()
+    node = Controller()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if rclpy.ok():
+            node.publisher.publish(Twist())
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

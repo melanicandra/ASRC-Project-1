@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Pixel detection and ordered, mission-gated JPG box snapshots."""
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import signal
+import time
+
+import cv2
+import numpy as np
+import rclpy
+from cv_bridge import CvBridge, CvBridgeError
+from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import Image, CameraInfo
+from std_msgs.msg import String
+
+COLORS={'red':(0,0,255),'green':(0,220,0),'blue':(255,120,0)}
+NAMES={'red_ball':'Bola merah','green_ball':'Bola hijau','blue_ball':'Bola biru','blue_box':'Kotak biru','green_box':'Kotak hijau'}
+
+
+def detect_objects(frame):
+    """Use pixels only; no model poses, odometry, or scene object IDs."""
+    hsv=cv2.cvtColor(frame,cv2.COLOR_BGR2HSV)
+    masks={
+        'red':cv2.inRange(hsv,(0,100,65),(12,255,255))|cv2.inRange(hsv,(168,100,65),(179,255,255)),
+        'green':cv2.inRange(hsv,(35,90,45),(90,255,255)),
+        'blue':cv2.inRange(hsv,(95,100,45),(135,255,255)),
+    }
+    kernel=np.ones((3,3),np.uint8);objects=[]
+    for color,mask in masks.items():
+        mask=cv2.morphologyEx(mask,cv2.MORPH_OPEN,kernel)
+        contours,_=cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)
+        for contour in contours:
+            area=cv2.contourArea(contour);perimeter=cv2.arcLength(contour,True)
+            if area<18 or perimeter<=0:continue
+            x,y,w,h=cv2.boundingRect(contour)
+            if min(w,h)<5:continue
+            circularity=4*math.pi*area/(perimeter*perimeter)
+            hull=cv2.contourArea(cv2.convexHull(contour))
+            solidity=area/hull if hull else 0.
+            fill=area/(w*h);ratio=w/h
+            vertices=len(cv2.approxPolyDP(contour,.025*perimeter,True))
+            box=(color in ('blue','green') and 4<=vertices<=6 and solidity>=.92 and fill>=.72
+                 and (ratio>=1.35 or (vertices==4 and fill>=.82)
+                      or (5<=vertices<=6 and .8<=ratio<=1.35 and fill>=.80)))
+            ball=(color in ('red','green','blue') and vertices>=7 and circularity>=.70
+                  and solidity>=.85 and .65<=ratio<=1.45)
+            if not (box or ball):continue
+            kind='box' if box else 'ball';label=color+'_'+kind
+            objects.append({'label':label,'kind':kind,'color':color,'bbox':[x,y,w,h],
+                            'center':[x+w/2,y+h/2],'area_px':round(area,1),
+                            'shape_score':round(min(1.,fill if box else circularity),3)})
+            if ball:
+                (cu,cv),radius=cv2.minEnclosingCircle(contour)
+                objects[-1]['center']=[float(cu),float(cv)];objects[-1]['radius_px']=float(radius)
+    return sorted(objects,key=lambda obj:obj['area_px'],reverse=True)
+
+
+def annotate(frame,objects):
+    image=frame.copy()
+    for obj in objects:
+        x,y,w,h=obj['bbox'];color=COLORS[obj['color']]
+        cv2.rectangle(image,(x,y),(x+w,y+h),color,2)
+        text=NAMES[obj['label']]
+        point=(x,max(16,y-6))
+        cv2.putText(image,text,point,cv2.FONT_HERSHEY_SIMPLEX,.45,(0,0,0),3,cv2.LINE_AA)
+        cv2.putText(image,text,point,cv2.FONT_HERSHEY_SIMPLEX,.45,color,1,cv2.LINE_AA)
+    return image
+
+
+def overlap(a,b):
+    ax,ay,aw,ah=a;bx,by,bw,bh=b
+    intersection=max(0,min(ax+aw,bx+bw)-max(ax,bx))*max(0,min(ay+ah,by+bh)-max(ay,by))
+    return intersection/(aw*ah+bw*bh-intersection) if intersection else 0.
+
+
+class CameraPerception(Node):
+    def __init__(self):
+        super().__init__('robot_vision')
+        cv2.setNumThreads(1)
+        default=Path.home()/'asrc/src/simulation/captures'
+        self.directory=Path(self.declare_parameter('capture_dir',str(default)).value).expanduser()
+        self.directory.mkdir(parents=True,exist_ok=True)
+        self.bridge=CvBridge();self.captured={};self.tracking={};self.failed=set()
+        self.mission={};self.mission_received=-math.inf;self.pending_capture=None
+        self.last_capture_status=None;self.calibration=None
+        self.info_subscription=self.create_subscription(CameraInfo,'/camera/camera_info',self.receive_info,qos_profile_sensor_data)
+        latest=QoSProfile(depth=1,reliability=ReliabilityPolicy.BEST_EFFORT)
+        self.preview_width=int(self.declare_parameter('preview_width',640).value)
+        if self.preview_width<160:raise ValueError('preview_width must be >=160')
+        self.preview_publisher=self.create_publisher(Image,'/camera/preview/image',latest)
+        self.detections=self.create_publisher(String,'/camera/detections',1)
+        self.image_publisher=self.create_publisher(Image,'/camera/detections/image',qos_profile_sensor_data)
+        qos=QoSProfile(depth=10,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.events=self.create_publisher(String,'/camera/captures',qos)
+        self.capture_status=self.create_publisher(String,'/camera/capture_status',qos)
+        self.status_subscription=self.create_subscription(String,'/autonomous/status',self.receive_status,QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL))
+        self.subscription=self.create_subscription(Image,'/camera/image_raw',self.receive,latest)
+        self.publish_status('WAITING_GATE')
+        self.get_logger().info('Deteksi aktif; JPG kotak setelah gerbang terakhir: '+str(self.directory))
+
+    def receive_info(self,message):
+        if message.k[0]>0 and message.k[4]>0:
+            self.calibration={'fx':message.k[0],'fy':message.k[4],'cx':message.k[2],'cy':message.k[5],'width':message.width,'height':message.height}
+
+    def receive_status(self,message):
+        try:
+            data=json.loads(message.data)
+            if not isinstance(data,dict):return
+        except (ValueError,TypeError):return
+        previous=self.mission.get('mission_id')
+        if previous and data.get('mission_id')!=previous:
+            self.captured={};self.tracking={};self.failed=set();self.pending_capture=None
+        self.mission=data;self.mission_received=time.monotonic()
+
+    def publish_status(self,state,color=None):
+        record={'state':state,'color':color,'images':dict(self.captured),'mission_id':self.mission.get('mission_id')}
+        serialized=json.dumps(record)
+        if serialized!=self.last_capture_status:
+            self.capture_status.publish(String(data=serialized));self.last_capture_status=serialized
+
+    def authorized(self,message,color):
+        m=self.mission;stamp=m.get('capture_color_ready_stamp')
+        if not (m.get('state')=='RUNNING' and m.get('mission_id') and m.get('capture_ready') is True
+                and m.get('total_gates')==10 and m.get('gates_passed')==10
+                and m.get('capture_allowed_color')==color and isinstance(stamp,dict)
+                and (color!='green' or m.get('green_capture_arrived') is True)
+                and time.monotonic()-self.mission_received<=1.):return False
+        try:
+            return (message.header.stamp.sec,message.header.stamp.nanosec)>=(stamp['sec'],stamp['nanosec'])
+        except KeyError:return False
+
+    def receive(self,message):
+        try:frame=self.bridge.imgmsg_to_cv2(message,desired_encoding='bgr8')
+        except (CvBridgeError,ValueError) as error:
+            self.get_logger().warning('Gambar tidak dapat dibaca: '+str(error));return
+        objects=detect_objects(frame)
+        # Full-resolution detection and JPGs remain unchanged. Render only
+        # streams with subscribers; RViz uses a smaller latest-frame preview.
+        if self.image_publisher.get_subscription_count():
+            output=self.bridge.cv2_to_imgmsg(annotate(frame,objects),encoding='bgr8');output.header=message.header
+            self.image_publisher.publish(output)
+        if self.preview_publisher.get_subscription_count():
+            scale=min(1.,self.preview_width/frame.shape[1])
+            small=cv2.resize(frame,(round(frame.shape[1]*scale),round(frame.shape[0]*scale)),interpolation=cv2.INTER_AREA)
+            scaled=[dict(o,bbox=[round(v*scale) for v in o['bbox']]) for o in objects]
+            output=self.bridge.cv2_to_imgmsg(annotate(small,scaled),encoding='bgr8');output.header=message.header
+            self.preview_publisher.publish(output)
+        self.detections.publish(String(data=json.dumps({'stamp':{'sec':message.header.stamp.sec,'nanosec':message.header.stamp.nanosec},
+                    'frame_id':message.header.frame_id,'camera':self.calibration,'objects':objects,'captures':self.captured})))
+        color='blue' if 'blue' not in self.captured else 'green'
+        if len(self.captured)==2:
+            self.publish_status('DONE');return
+        if color in self.failed:
+            self.publish_status('ERROR',color);return
+        if not self.authorized(message,color):
+            self.tracking.clear();self.pending_capture=None
+            state='WAITING_AIM' if self.mission.get('capture_ready') else 'WAITING_GATE'
+            if self.mission.get('capture_stage')=='green' and not self.mission.get('green_capture_arrived'):state='WAITING_MOVE'
+            self.publish_status(state,color);return
+        if self.pending_capture:
+            if time.monotonic()-self.pending_capture['started']>=.15:
+                pending=self.pending_capture;self.pending_capture=None
+                # The follower may revoke/reissue permission while this frame
+                # waits for disk writing. Validate the queued frame itself.
+                if not self.authorized(pending['message'],color):
+                    self.tracking.clear();self.publish_status('WAITING_AIM',color);return
+                self.capture(color,pending['frame'],pending['objects'],pending['message'])
+            return
+        self.publish_status('WAITING_BOX',color)
+        h,w=frame.shape[:2]
+        boxes=[obj for obj in objects if obj['label']==color+'_box' and obj['area_px']>=60
+               and obj['bbox'][2]>=12 and obj['bbox'][3]>=8
+               and obj['bbox'][0]>2 and obj['bbox'][1]>2
+               and obj['bbox'][0]+obj['bbox'][2]<w-2 and obj['bbox'][1]+obj['bbox'][3]<h-2]
+        if not boxes:
+            self.tracking.clear();return
+        box=boxes[0];previous=self.tracking.get(color)
+        count=previous[1]+1 if previous and overlap(previous[0],box['bbox'])>.3 else 1
+        self.tracking[color]=(box['bbox'],count)
+        if count>=3:
+            self.pending_capture={'started':time.monotonic(),'frame':frame.copy(),'objects':objects,'message':message}
+            self.publish_status('CAPTURING',color)
+            self.events.publish(String(data=json.dumps({'event':'capture_started','color':color,'mission_id':self.mission['mission_id']})))
+
+    def capture(self,color,frame,objects,message):
+        stem='box_'+('biru' if color=='blue' else 'hijau')+'_'+datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        raw=self.directory/(stem+'.jpg')
+        record={'event':'box_captured','color':color,'image':str(raw),'mission_id':self.mission['mission_id'],
+                'gates_passed':self.mission['gates_passed'],'capture_ready':True,'capture_ready_stamp':self.mission['capture_ready_stamp'],
+                'capture_color_ready_stamp':self.mission['capture_color_ready_stamp'],'robot_pose':self.mission.get('capture_pose'),
+                'capture_station_waypoint':self.mission.get('capture_station_waypoint'),
+                'frame_id':message.header.frame_id,'stamp':{'sec':message.header.stamp.sec,'nanosec':message.header.stamp.nanosec},'objects':objects}
+        try:
+            if not cv2.imwrite(str(raw),frame,[cv2.IMWRITE_JPEG_QUALITY,95]):raise OSError('cv2.imwrite gagal')
+        except (OSError,cv2.error) as error:
+            self.failed.add(color);self.publish_status('ERROR',color)
+            self.get_logger().error('Foto gagal disimpan: '+str(error));return
+        self.captured[color]=str(raw);self.tracking.clear()
+        self.events.publish(String(data=json.dumps(record)))
+        self.publish_status('DONE' if color=='green' else 'SAVED_BLUE',color)
+        self.get_logger().info('JPG kotak '+color+' tersimpan: '+str(raw))
+
+
+def main():
+    rclpy.init();node=CameraPerception()
+    try:rclpy.spin(node)
+    except (KeyboardInterrupt,ExternalShutdownException):pass
+    finally:
+        signal.signal(signal.SIGINT,signal.SIG_IGN)
+        node.destroy_node()
+        if rclpy.ok():rclpy.shutdown()
+
+
+if __name__=='__main__':main()

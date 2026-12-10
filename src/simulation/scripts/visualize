@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""RViz arena geometry, world alignment, and the robot's travelled trail."""
+import math
+import os
+import signal
+import time
+import cv2
+import numpy as np
+from cv_bridge import CvBridge, CvBridgeError
+from sensor_msgs.msg import Image
+from rclpy.clock import Clock, ClockType
+from geometry_msgs.msg import Point, PoseStamped, TransformStamped
+from visualization_msgs.msg import Marker, MarkerArray
+from collections import deque
+from copy import deepcopy
+import json
+from pathlib import Path as FilePath
+from ament_index_python.packages import get_package_share_directory
+from rclpy.qos import QoSProfile, DurabilityPolicy, ReliabilityPolicy
+from nav_msgs.msg import Path, Odometry
+import rclpy
+from rclpy.node import Node
+from rclpy.time import Time
+from rclpy.executors import ExternalShutdownException
+from tf2_ros import Buffer, TransformListener, TransformBroadcaster, TransformException
+
+COLORS={'red':(1.,.08,.05,1.),'green':(.05,.85,.15,1.),'blue':(.05,.25,1.,1.)}
+
+def arena_markers(layout,show_start=True):
+    array=MarkerArray()
+    def marker(namespace,kind,position,size,color):
+        m=Marker();m.header.frame_id='world';m.ns=namespace;m.id=len(array.markers);m.type=kind;m.action=Marker.ADD
+        m.pose.orientation.w=1.;m.pose.position.x,m.pose.position.y,m.pose.position.z=map(float,position)
+        m.scale.x,m.scale.y,m.scale.z=map(float,size);m.color.r,m.color.g,m.color.b,m.color.a=color
+        array.markers.append(m);return m
+    half=layout['size_m']/2
+    marker('lapangan',Marker.CUBE,(0,0,-.008),(2*half,2*half,.01),(.40,.42,.44,1.))
+    boundary=marker('batas',Marker.LINE_STRIP,(0,0,0),(.012,0,0),(.85,.85,.85,1.))
+    boundary.points=[Point(x=x,y=y,z=.003) for x,y in [(-half,-half),(half,-half),(half,half),(-half,half),(-half,-half)]]
+    for gate in layout['gates']:
+        for color in ('red','green'):
+            marker('bola_'+color,Marker.SPHERE,(*gate[color],.025),(.05,.05,.05),COLORS[color])
+    for ball in layout['start_markers']:
+        r=ball.get('radius',.025);marker('bola_blue',Marker.SPHERE,(*ball['position'],r),(2*r,2*r,2*r),COLORS['blue'])
+    for box in layout['blocks']:
+        marker('box_'+box['color'],Marker.CUBE,(*box['position'],.0225),(.13,.07,.045),COLORS[box['color']])
+    participant=layout['participant_box'];w,h=participant['size']
+    marker('area_peserta',Marker.CUBE,(*participant['center'],.002),(w,h,.003),(.65,.80,1.,.65))
+    if show_start:
+        spawn=layout['spawn'];x,y,yaw=spawn['x'],spawn['y'],spawn['yaw']
+        arrow=marker('spawn',Marker.ARROW,(x,y,.012),(.20,.045,.025),(1.,.85,.15,.9))
+        arrow.pose.orientation.z=math.sin(yaw/2);arrow.pose.orientation.w=math.cos(yaw/2)
+        label=marker('label_spawn',Marker.TEXT_VIEW_FACING,(x,y,.22),(.0,.0,.075),(1.,.9,.3,1.));label.text='START'
+    return array
+
+def multiply(a, b):
+    x,y,z,w = a
+    X,Y,Z,W = b
+    return (w*X+x*W+y*Z-z*Y, w*Y-x*Z+y*W+z*X,
+            w*Z+x*Y-y*X+z*W, w*W-x*X-y*Y-z*Z)
+
+
+def quaternion(q):
+    return (q.x, q.y, q.z, q.w)
+
+
+def align(pose, odom):
+    """Compose world->base with inverse(odom->base), including roll/pitch."""
+    q = quaternion(odom.rotation)
+    rotation = multiply(quaternion(pose.orientation), (-q[0],-q[1],-q[2],q[3]))
+    t = odom.translation
+    rotated = multiply(multiply(rotation, (t.x,t.y,t.z,0.)),
+                       (-rotation[0],-rotation[1],-rotation[2],rotation[3]))
+    p = pose.position
+    return (p.x-rotated[0],p.y-rotated[1],p.z-rotated[2]), rotation
+
+
+class CameraWindow:
+    """Latest-frame OpenCV preview; closing it leaves ROS visualization running."""
+    def __init__(self, node):
+        self.node = node
+        self.title = f'Kamera Robot {node.course.upper()} - OpenCV'
+        self.bridge = CvBridge()
+        self.frame = None
+        self.received = -math.inf
+        self.closed = False
+        self.displayed = False
+        self.placeholder = np.full((360, 640, 3), 45, dtype=np.uint8)
+        cv2.putText(self.placeholder, 'Menunggu gambar kamera...', (80, 180),
+                    cv2.FONT_HERSHEY_SIMPLEX, .65, (230, 230, 230), 1, cv2.LINE_AA)
+        cv2.namedWindow(self.title, cv2.WINDOW_NORMAL | cv2.WINDOW_KEEPRATIO)
+        cv2.resizeWindow(self.title, 960, 540)
+        self.subscription = node.create_subscription(
+            Image, '/camera/preview/image', self.receive,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+        # A steady clock keeps the window responsive when Gazebo is paused.
+        self.clock = Clock(clock_type=ClockType.STEADY_TIME)
+        self.timer = node.create_timer(1 / 30, self.draw, clock=self.clock)
+        node.get_logger().info('Preview kamera OpenCV aktif; tekan Q/Esc atau tutup jendela untuk menutup preview.')
+
+    def receive(self, message):
+        try:
+            self.frame = self.bridge.imgmsg_to_cv2(message, desired_encoding='bgr8')
+            self.received = time.monotonic()
+        except (CvBridgeError, ValueError) as error:
+            self.node.get_logger().warning(f'Gambar preview tidak dapat dibaca: {error}')
+
+    def draw(self):
+        if self.closed:
+            return
+        try:
+            if self.displayed and cv2.getWindowProperty(self.title, cv2.WND_PROP_VISIBLE) < 1:
+                self.close()
+                return
+            frame = self.frame if time.monotonic() - self.received < 2 else self.placeholder
+            cv2.imshow(self.title, frame)
+            self.displayed = True
+            key = cv2.waitKey(1) & 0xff
+            if key in (ord('q'), ord('Q'), 27) or cv2.getWindowProperty(self.title, cv2.WND_PROP_VISIBLE) < 1:
+                self.close()
+        except cv2.error:
+            self.close()
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.timer.cancel()
+        self.node.destroy_subscription(self.subscription)
+        self.frame = None
+        try:
+            cv2.destroyWindow(self.title)
+        except cv2.error:
+            pass
+
+
+class Visualization(Node):
+    def __init__(self):
+        super().__init__('navigation_visualization')
+        self.course=self.declare_parameter('course','a').value
+        layouts=json.loads((FilePath(get_package_share_directory('simulation'))/'config/layout.json').read_text())
+        if self.course not in ('a','b'):raise ValueError('course must be a or b')
+        self.layout=layouts[self.course][self.course]
+        qos=QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.trail_publisher=self.create_publisher(Path,'/rviz/robot_trail',qos)
+        self.arena_publisher=self.create_publisher(MarkerArray,'/rviz/arena',qos)
+        self.trail=Path();self.trail.header.frame_id='world';self.last_trail_stamp=None
+        self.arena_publisher.publish(arena_markers(self.layout,show_start=False))
+        self.buffer = Buffer()
+        self.listener = TransformListener(self.buffer, self)
+        self.broadcaster = TransformBroadcaster(self)
+        self.pending = deque(maxlen=120)
+        self.subscription = self.create_subscription(
+            Odometry, '/ground_truth/odom', self.receive_pose, 20)
+        self.timer = self.create_timer(.02, self.update_alignment)
+        self.camera_viewer = None
+        if self.declare_parameter('camera_window', False).value:
+            if os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY'):
+                self.camera_viewer = CameraWindow(self)
+            else:
+                self.get_logger().warning('Preview OpenCV memerlukan desktop; camera_window dapat dinonaktifkan pada launch.')
+
+    def receive_pose(self,msg):
+        self.pending.append(msg)
+        stamp=Time.from_msg(msg.header.stamp).nanoseconds
+        if self.last_trail_stamp is not None and stamp<self.last_trail_stamp:
+            self.trail.poses.clear()
+        if self.last_trail_stamp is not None and stamp==self.last_trail_stamp:return
+        self.last_trail_stamp=stamp
+        p=msg.pose.pose.position
+        if self.trail.poses:
+            old=self.trail.poses[-1].pose.position
+            if math.hypot(p.x-old.x,p.y-old.y)<.012:return
+        pose=PoseStamped();pose.header.frame_id='world';pose.header.stamp=msg.header.stamp
+        pose.pose=deepcopy(msg.pose.pose);pose.pose.position.z=.008
+        self.trail.header.stamp=msg.header.stamp;self.trail.poses.append(pose)
+        # Retain an entire typical mission without unbounded memory growth.
+        if len(self.trail.poses)>12000:self.trail.poses=self.trail.poses[::2]
+        self.trail_publisher.publish(self.trail)
+
+    def update_alignment(self):
+        try:
+            latest = self.buffer.lookup_transform('odom', 'base_footprint', Time())
+        except TransformException:
+            return
+        latest_ns = Time.from_msg(latest.header.stamp).nanoseconds
+        while self.pending:
+            msg = self.pending[0]
+            stamp = Time.from_msg(msg.header.stamp)
+            if stamp.nanoseconds > latest_ns:
+                break
+            self.pending.popleft()
+            try:
+                odom = self.buffer.lookup_transform('odom', 'base_footprint', stamp)
+            except TransformException:
+                continue
+            position, rotation = align(msg.pose.pose, odom.transform)
+            transform = TransformStamped()
+            transform.header.stamp = msg.header.stamp
+            transform.header.frame_id = 'world'
+            transform.child_frame_id = 'odom'
+            t, q = transform.transform.translation, transform.transform.rotation
+            t.x,t.y,t.z = position
+            q.x,q.y,q.z,q.w = rotation
+            self.broadcaster.sendTransform(transform)
+
+
+def main():
+    rclpy.init()
+    node = Visualization()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        if node.camera_viewer is not None:
+            node.camera_viewer.close()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

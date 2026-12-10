@@ -1,0 +1,853 @@
+<?xml version="1.0"?>
+<sdf version="1.9">
+  <world name="lapangan_a">
+    <gravity>0 0 -9.81</gravity>
+    <physics name="physics" type="ignored">
+      <max_step_size>.001</max_step_size>
+      <real_time_factor>1</real_time_factor>
+    </physics>
+    <plugin filename="gz-sim-physics-system" name="gz::sim::systems::Physics" />
+    <plugin filename="gz-sim-user-commands-system" name="gz::sim::systems::UserCommands" />
+    <plugin filename="gz-sim-scene-broadcaster-system" name="gz::sim::systems::SceneBroadcaster" />
+    <plugin filename="gz-sim-imu-system" name="gz::sim::systems::Imu" />
+    <plugin filename="gz-sim-sensors-system" name="gz::sim::systems::Sensors">
+      <render_engine>ogre2</render_engine>
+    </plugin>
+    <scene>
+      <ambient>0.4 0.4 0.4 1</ambient>
+      <background>0.7 0.7 0.7 1</background>
+      <shadows>true</shadows>
+    </scene>
+    <light name="sun" type="directional">
+      <pose>0 0 10 0 0 0</pose>
+      <diffuse>0.8 0.8 0.8 1</diffuse>
+      <specular>0.2 0.2 0.2 1</specular>
+      <direction>-0.5 0.1 -0.9</direction>
+      <cast_shadows>true</cast_shadows>
+    </light>
+    <model name="lintasan_a">
+      <static>true</static>
+      <link name="arena">
+        <visual name="floor">
+          <pose>0.0 0 -0.04 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>3.0 3.0 0.08</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.6 0.6 0.6 1</ambient>
+            <diffuse>0.6 0.6 0.6 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="floor_collision">
+          <pose>0.0 0 -0.04 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>3.0 3.0 0.08</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="grid_x_1">
+          <pose>-1.0 0.0 0.0006 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_y_1">
+          <pose>0.0 -1.0 0.0006 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_x_2">
+          <pose>-0.5 0.0 0.0006 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_y_2">
+          <pose>0.0 -0.5 0.0006 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_x_3">
+          <pose>0.0 0.0 0.0006 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_y_3">
+          <pose>0.0 0.0 0.0006 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_x_4">
+          <pose>0.5 0.0 0.0006 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_y_4">
+          <pose>0.0 0.5 0.0006 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_x_5">
+          <pose>1.0 0.0 0.0006 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="grid_y_5">
+          <pose>0.0 1.0 0.0006 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.003 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.52 0.52 0.52 1</ambient>
+            <diffuse>0.52 0.52 0.52 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="border_0">
+          <pose>0.0 -1.5 0.0015 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.016 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="border_1">
+          <pose>1.5 0.0 0.0015 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.016 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="border_2">
+          <pose>0.0 1.5 0.0015 0 0 3.141592653589793</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.016 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="border_3">
+          <pose>-1.5 0.0 0.0015 0 0 -1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>3.0 0.016 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="gate_1_green_ball">
+          <pose>-0.23563218390804597 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_1_green_ball_collision">
+          <pose>-0.23563218390804597 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_1_red_ball">
+          <pose>-0.23563218390804597 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_1_red_ball_collision">
+          <pose>-0.23563218390804597 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_2_green_ball">
+          <pose>-0.05172413793103448 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_2_green_ball_collision">
+          <pose>-0.05172413793103448 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_2_red_ball">
+          <pose>-0.05172413793103448 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_2_red_ball_collision">
+          <pose>-0.05172413793103448 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_3_green_ball">
+          <pose>0.13218390804597702 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_3_green_ball_collision">
+          <pose>0.13218390804597702 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_3_red_ball">
+          <pose>0.13218390804597702 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_3_red_ball_collision">
+          <pose>0.13218390804597702 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_4_green_ball">
+          <pose>0.3160919540229885 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_4_green_ball_collision">
+          <pose>0.3160919540229885 0.9745977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_4_red_ball">
+          <pose>0.3160919540229885 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_4_red_ball_collision">
+          <pose>0.3160919540229885 0.6345977011494252 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_5_green_ball">
+          <pose>-1.190997228449863 0.34955732354575464 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_5_green_ball_collision">
+          <pose>-1.190997228449863 0.34955732354575464 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_5_red_ball">
+          <pose>-0.866474035917953 0.24814382587953265 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_5_red_ball_collision">
+          <pose>-0.866474035917953 0.24814382587953265 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_6_green_ball">
+          <pose>-1.3481609195402298 -0.005747126436781609 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_6_green_ball_collision">
+          <pose>-1.3481609195402298 -0.005747126436781609 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_6_red_ball">
+          <pose>-1.00816091954023 -0.005747126436781609 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_6_red_ball_collision">
+          <pose>-1.00816091954023 -0.005747126436781609 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_7_green_ball">
+          <pose>-1.365025775686198 -0.32165305937524846 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_7_green_ball_collision">
+          <pose>-1.365025775686198 -0.32165305937524846 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_7_red_ball">
+          <pose>-1.025778822014951 -0.29903659579716535 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_7_red_ball_collision">
+          <pose>-1.025778822014951 -0.29903659579716535 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_8_green_ball">
+          <pose>1.2188124097098691 0.06062497202997426 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_8_green_ball_collision">
+          <pose>1.2188124097098691 0.06062497202997426 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_8_red_ball">
+          <pose>0.8846358661521998 0.12328307394703723 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_8_red_ball_collision">
+          <pose>0.8846358661521998 0.12328307394703723 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_9_green_ball">
+          <pose>1.0949562946639302 -0.21750086037051866 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_9_green_ball_collision">
+          <pose>1.0949562946639302 -0.21750086037051866 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_9_red_ball">
+          <pose>0.755618417979748 -0.1962922430777572 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_9_red_ball_collision">
+          <pose>0.755618417979748 -0.1962922430777572 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_10_green_ball">
+          <pose>1.210229885057471 -0.5344827586206897 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_10_green_ball_collision">
+          <pose>1.210229885057471 -0.5344827586206897 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="gate_10_red_ball">
+          <pose>0.8702298850574711 -0.5344827586206897 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.95 0.07 0.06 1</ambient>
+            <diffuse>0.95 0.07 0.06 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="gate_10_red_ball_collision">
+          <pose>0.8702298850574711 -0.5344827586206897 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="blue_block">
+          <pose>-0.9827586206896551 -0.867816091954023 0.0225 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.13 0.07 0.045</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="blue_block_collision">
+          <pose>-0.9827586206896551 -0.867816091954023 0.0225 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.13 0.07 0.045</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="green_block">
+          <pose>-0.6954022988505748 -1.1781609195402298 0.0225 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.13 0.07 0.045</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.04 0.75 0.08 1</ambient>
+            <diffuse>0.04 0.75 0.08 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="green_block_collision">
+          <pose>-0.6954022988505748 -1.1781609195402298 0.0225 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.13 0.07 0.045</size>
+            </box>
+          </geometry>
+        </collision>
+        <visual name="start_pad">
+          <pose>1.0517241379310345 -1.2471264367816093 0.0012 0 0 0</pose>
+          <geometry>
+            <box>
+              <size>0.32 0.29 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.7 0.83 0.98 1</ambient>
+            <diffuse>0.7 0.83 0.98 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="start_blue_0">
+          <pose>0.8717241379310345 -1.3221264367816092 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="start_blue_0_collision">
+          <pose>0.8717241379310345 -1.3221264367816092 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="start_blue_1">
+          <pose>0.8717241379310345 -1.2471264367816093 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="start_blue_1_collision">
+          <pose>0.8717241379310345 -1.2471264367816093 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="start_blue_2">
+          <pose>0.8717241379310345 -1.1721264367816093 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <collision name="start_blue_2_collision">
+          <pose>0.8717241379310345 -1.1721264367816093 0.025 0 0 0</pose>
+          <geometry>
+            <sphere>
+              <radius>0.025</radius>
+            </sphere>
+          </geometry>
+        </collision>
+        <visual name="start_side_-1">
+          <pose>0.8917241379310344 -1.2471264367816093 0.0015 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>0.29000000000000004 0.015 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="start_side_1">
+          <pose>1.2117241379310344 -1.2471264367816093 0.0015 0 0 1.5707963267948966</pose>
+          <geometry>
+            <box>
+              <size>0.29000000000000004 0.015 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="start_back">
+          <pose>1.0517241379310345 -1.3921264367816093 0.0015 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>0.31999999999999995 0.015 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.09 0.12 0.16 1</ambient>
+            <diffuse>0.09 0.12 0.16 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="label_a_0">
+          <pose>-1.255 1.3599999999999999 0.0015 0 0 1.1999050379822338</pose>
+          <geometry>
+            <box>
+              <size>0.19313207915827962 0.02 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="label_a_1">
+          <pose>-1.185 1.3599999999999999 0.0015 0 0 -1.1999050379822338</pose>
+          <geometry>
+            <box>
+              <size>0.19313207915827962 0.02 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+        <visual name="label_a_2">
+          <pose>-1.2200000000000002 1.36 0.0015 0 0 0.0</pose>
+          <geometry>
+            <box>
+              <size>0.07000000000000006 0.02 0.001</size>
+            </box>
+          </geometry>
+          <material>
+            <ambient>0.04 0.12 0.95 1</ambient>
+            <diffuse>0.04 0.12 0.95 1</diffuse>
+            <specular>0.05 0.05 0.05 1</specular>
+          </material>
+        </visual>
+      </link>
+    </model>
+  </world>
+</sdf>

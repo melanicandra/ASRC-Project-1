@@ -1,0 +1,5 @@
+<library path="capture_notification">
+  <class name="simulation/CaptureNotification" type="simulation::CaptureNotification" base_class_type="rviz_common::Display">
+    <description>Notifikasi singkat di kanan atas setelah JPG kotak berhasil tersimpan.</description>
+  </class>
+</library>

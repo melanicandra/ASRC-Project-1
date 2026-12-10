@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Display the robot's ROS camera stream in a simple OpenCV window."""
+import os
+import signal
+import time
+
+import cv2
+import numpy as np
+import rclpy
+from cv_bridge import CvBridge, CvBridgeError
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.qos import QoSProfile, ReliabilityPolicy, DurabilityPolicy
+from sensor_msgs.msg import Image
+
+
+class CameraViewer(Node):
+    def __init__(self):
+        super().__init__('robot_camera_viewer')
+        self.bridge = CvBridge()
+        self.frame = None
+        self.received = float('-inf')
+        qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+                         durability=DurabilityPolicy.VOLATILE)
+        topic=self.declare_parameter('image_topic','/camera/detections/image').value
+        self.subscription = self.create_subscription(Image, topic, self.image, qos)
+
+    def image(self, message):
+        try:
+            self.frame = self.bridge.imgmsg_to_cv2(message, desired_encoding='bgr8')
+            self.received = time.monotonic()
+        except (CvBridgeError, ValueError) as error:
+            self.get_logger().warning(f'Gambar kamera tidak bisa dibaca: {error}')
+
+
+def main():
+    if not (os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')):
+        raise SystemExit('Jalankan kamera dari terminal desktop Ubuntu agar jendela bisa ditampilkan.')
+    rclpy.init()
+    node = CameraViewer()
+    title = 'Kamera Robot - OpenCV'
+    placeholder = np.full((480, 640, 3), 45, dtype=np.uint8)
+    cv2.putText(placeholder, 'Menunggu gambar kamera...', (85, 220),
+                cv2.FONT_HERSHEY_SIMPLEX, .7, (230, 230, 230), 2)
+    cv2.putText(placeholder, 'Menunggu gambar dari kamera robot.', (80, 260),
+                cv2.FONT_HERSHEY_SIMPLEX, .55, (190, 190, 190), 1)
+    try:
+        cv2.namedWindow(title, cv2.WINDOW_NORMAL)
+        cv2.resizeWindow(title, 800, 600)
+        print('Kamera OpenCV aktif. Q / Esc atau tutup jendela untuk keluar.', flush=True)
+        while rclpy.ok():
+            rclpy.spin_once(node, timeout_sec=.02)
+            frame = node.frame if time.monotonic() - node.received < 2.0 else placeholder
+            cv2.imshow(title, frame)
+            if cv2.waitKey(1) & 0xFF in (ord('q'), ord('Q'), 27):
+                break
+            if cv2.getWindowProperty(title, cv2.WND_PROP_VISIBLE) < 1:
+                break
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        cv2.destroyAllWindows()
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

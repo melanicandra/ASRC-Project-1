@@ -1,0 +1,6 @@
+# Real-robot development defaults; independent from simulation/config/autonomous.yaml.
+vision_follower:
+  ros__parameters:
+    course: a
+    speed: 0.10
+    gap_waypoint_assist: true

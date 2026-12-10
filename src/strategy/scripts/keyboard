@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Terminal WASD control with independently combined linear/angular commands."""
+import os
+from collections import deque
+import select
+import signal
+import sys
+import termios
+import time
+import tty
+
+import rclpy
+from geometry_msgs.msg import Twist
+from rclpy.executors import ExternalShutdownException
+
+
+class KeyboardState:
+    """Combine terminal key events; clear the command after input goes idle."""
+    def __init__(self, clock=time.monotonic):
+        self.clock = clock
+        self.last_input = float('-inf')
+        self.last_key = None
+        self.repeating = False
+        self.intervals = deque(maxlen=5)
+        self.linear = 0.0
+        self.angular = 0.0
+
+    def clear(self):
+        self.linear = 0.0
+        self.angular = 0.0
+        self.last_key = None
+        self.repeating = False
+        self.intervals.clear()
+
+    def press(self, key):
+        key = key.lower()
+        # Do not revive an old turn or translation after an idle stop.
+        self.command()
+        self.repeating = key == self.last_key
+        if self.repeating:
+            self.intervals.append(self.clock() - self.last_input)
+        else:
+            self.intervals.clear()
+        self.last_key = key
+        if key == 'w': self.linear = 0.15
+        elif key == 's': self.linear = -0.15
+        elif key == 'a': self.angular = 0.8
+        elif key == 'd': self.angular = -0.8
+        elif key == 'x': self.angular = 0.0
+        else: self.clear()
+        self.last_input = self.clock()
+
+    def command(self):
+        timeout = min(0.6, max(0.3, 3 * max(self.intervals, default=0.0))) if self.repeating else 0.9
+        if self.clock() - self.last_input >= timeout:
+            self.clear()
+        message = Twist()
+        message.linear.x = self.linear
+        message.angular.z = self.angular
+        return message
+
+
+def main():
+    if not sys.stdin.isatty():
+        raise SystemExit('Jalankan ros2 run strategy keyboard di terminal interaktif.')
+    rclpy.init()
+    node = rclpy.create_node('robot_keyboard')
+    publisher = node.create_publisher(Twist, '/cmd_vel', 10)
+    state = KeyboardState()
+    settings = termios.tcgetattr(sys.stdin)
+    print('W/S: maju/mundur | A/D: tambah belok kiri/kanan | X: lurus')
+    print('W lalu D: maju-kanan | W lalu A: maju-kiri | Spasi: stop | Q/Ctrl+C: keluar')
+    print('Tahan tombol untuk bergerak. Spasi: stop langsung. Stop idle adaptif 0,3–0,6 detik setelah repeat aktif.')
+    try:
+        tty.setcbreak(sys.stdin.fileno())
+        while rclpy.ok():
+            if select.select([sys.stdin], [], [], 0.02)[0]:
+                key = os.read(sys.stdin.fileno(), 1).decode(errors='ignore').lower()
+                if key in ('q', '\x03', '\x1b'):
+                    break
+                state.press(key)
+            publisher.publish(state.command())
+            rclpy.spin_once(node, timeout_sec=0.0)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        termios.tcsetattr(sys.stdin, termios.TCSADRAIN, settings)
+        state.clear()
+        if rclpy.ok():
+            for _ in range(3):
+                publisher.publish(Twist())
+                time.sleep(0.05)
+        node.destroy_node()
+        if rclpy.ok(): rclpy.shutdown()
+
+
+if __name__ == '__main__': main()

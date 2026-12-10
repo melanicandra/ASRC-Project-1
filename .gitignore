@@ -1,0 +1,27 @@
+# ROS 2 build files
+/build/
+/install/
+/log/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Temporary files
+*.tmp
+*.bak
+*.swp
+
+# Environment and credentials
+.env
+.env.*
+*.pem
+
+# Operating system files
+.DS_Store
+Thumbs.db

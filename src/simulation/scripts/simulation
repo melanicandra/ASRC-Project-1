@@ -1,0 +1,760 @@
+#!/usr/bin/env python3
+"""Autonomous simulation: image features, local maneuvers, and camera/IMU control."""
+import math
+from itertools import product
+import json
+import time
+import signal
+import rclpy
+from rclpy.node import Node
+from rclpy.executors import ExternalShutdownException
+from rclpy.qos import QoSProfile, DurabilityPolicy, qos_profile_sensor_data
+from sensor_msgs.msg import Imu
+from std_msgs.msg import String
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+
+# Image features and gate tracking.
+def clamp(v,a,b):return max(a,min(b,v))
+def wrap(a):return math.atan2(math.sin(a),math.cos(a))
+def bearing(o,c):return math.atan2(c['cx']-o['center'][0],c['fx'])
+def ball_feature(obj,c,roll=0.,pitch=0.):
+    u,v=obj['center'];ray=(1.,-(u-c['cx'])/c['fx'],-(v-c['cy'])/c['fy'])
+    cr,sr,cp,sp=math.cos(roll),math.sin(roll),math.cos(pitch),math.sin(pitch)
+    x=cp*ray[0]+sp*(sr*ray[1]+cr*ray[2]);y=cr*ray[1]-sr*ray[2];z=-sp*ray[0]+cp*(sr*ray[1]+cr*ray[2])
+    if z>=-.004:return None
+    depth=-.0653/z
+    if not .025<depth<2.6:return None
+    return {'object':obj,'forward':x*depth,'lateral':y*depth,'bearing':math.atan2(y,x),'label':obj['label']}
+
+def box_feature(obj,c,roll=0.,pitch=0.,extent=None):
+    x,y,w,h=obj['bbox'];u=obj['center'][0]
+    if x<2 or x+w>c.get('width',2*c['cx'])-2:return None
+    clipped_bottom=y+h>=c.get('height',2*c['cy'])-2
+    top=(y+1-c['cy'])/c['fy'];bottom=(y+h-1-c['cy'])/c['fy']
+    half=extent if extent is not None else .04;measured=False
+    if clipped_bottom:
+        if top<=.01:return None
+        depth=.0453/top-half
+    else:
+        if bottom<=.01:return None
+        near=.0903/bottom
+        if top>.01:
+            far=.0453/top;estimate=(far-near)/2
+            if .015<estimate<.10:half=estimate;measured=True
+        depth=near+half
+    if not .03<depth<2.6:return None
+    lateral=(c['cx']-u)/c['fx']*depth
+    return {'object':obj,'forward':depth,'lateral':lateral,'bearing':math.atan2(lateral,depth),'label':obj['label'],'half_extent':half,'extent_measured':measured}
+
+class ImageGates:
+    """Associate balls in angle/range feature space, not a spatial map.
+
+    Commands use observed features and bounded short-occlusion predictions.
+    Angular/range tracks identify partial pairs; no world robot pose or path is
+    constructed.
+    """
+    def __init__(self,side):
+        self.stamp=0.;self.side=side;self.tracks=[];self.visible={};self.pairs={};self.next_id=0;self.box_extents={}
+    def predict(self,speed,gyro,yaw,dt):
+        # Motion compensation associates features and supplies bounded occlusion
+        # predictions. It produces no robot XY pose or waypoint/path.
+        if not 0<dt<.2:return
+        for t in self.tracks:
+            angle=wrap(t['angle']-yaw);radius=t['distance']
+            cs,sn=math.cos(angle),math.sin(angle)
+            t['angle']=wrap(t['angle']+(speed*sn-.158*gyro*cs)/max(.04,radius)*dt)
+            t['distance']=max(.025,radius-(speed*cs+.158*gyro*sn)*dt)
+            t['depth']=t['distance']*math.cos(wrap(t['angle']-yaw-gyro*dt))
+    def update(self,objects,c,roll,pitch,yaw,stamp):
+        self.stamp=stamp;self.visible={};used=set();features=[]
+        for o in objects:
+            f=ball_feature(o,c,roll,pitch) if o['kind']=='ball' else box_feature(o,c,roll,pitch,self.box_extents.get(o['label']))
+            if f:
+                if f.get('extent_measured'):self.box_extents[o['label']]=f['half_extent']
+                features.append(f)
+        for f in sorted(features,key=lambda f:f['forward']):
+            angle=wrap(yaw+f['bearing'])
+            options=[t for t in self.tracks if t['label']==f['label'] and t['id'] not in used and stamp-t['time']<20]
+            def score(t):return abs(wrap(angle-t['angle']))+1.5*abs(math.hypot(f['forward'],f['lateral'])-t['distance'])
+            best=min(options,key=score,default=None)
+            if best is None or score(best)>.24:
+                best={'id':self.next_id,'label':f['label']};self.next_id+=1;self.tracks.append(best)
+            best['seen']=best.get('seen',0)+1
+            best.update(angle=angle,depth=f['forward'],distance=math.hypot(f['forward'],f['lateral']),time=stamp);used.add(best['id']);f['id']=best['id'];self.visible[best['id']]=f
+        reds=[f for f in self.visible.values() if f['label']=='red_ball'];greens=[f for f in self.visible.values() if f['label']=='green_ball'];candidates=[]
+        for r,g in product(reds,greens):
+            dx=g['forward']-r['forward'];dy=g['lateral']-r['lateral'];width=math.hypot(dx,dy)
+            nx,ny=-self.side*dy,self.side*dx
+            if not .305<width<.365 or nx<.10*width:continue
+            quality=abs(width-.34)
+            candidates.append((quality,r,g,math.atan2(ny,nx),width))
+        selected=set()
+        for _,r,g,normal,width in sorted(candidates,key=lambda p:p[0]):
+            if r['id'] in selected or g['id'] in selected:continue
+            selected.update((r['id'],g['id']));key=(r['id'],g['id'])
+            pair=self.pairs.setdefault(key,{'ids':key,'heading':wrap(yaw+normal),'observations':0})
+            pair['heading']=wrap(pair['heading']+.15*wrap(yaw+normal-pair['heading']))
+            pair.update(width=width,time=stamp,depth=(r['forward']+g['forward'])/2,angle=wrap(yaw+math.atan2(r['lateral']+g['lateral'],r['forward']+g['forward'])))
+            pair['observations']+=1
+    def feature(self,pair,yaw,max_age=1.2):
+        red,green=(self.visible.get(i) for i in pair['ids']);normal=wrap(pair['heading']-yaw)
+        predicted=False
+        if red is None and green is None:
+            features=[]
+            for ident in pair['ids']:
+                t=next((t for t in self.tracks if t['id']==ident),None)
+                if t is None or self.stamp-t['time']>max_age:features.append(None);continue
+                a=wrap(t['angle']-yaw)
+                features.append({'forward':t['distance']*math.cos(a),'lateral':t['distance']*math.sin(a)})
+            red,green=features;predicted=True
+            if red is None and green is None:return None
+        if red and green:
+            x=(red['forward']+green['forward'])/2;y=(red['lateral']+green['lateral'])/2
+        elif red or green:
+            f=red or green;sign=1 if red else -1;half=pair['width']/2
+            x=f['forward']+sign*half*self.side*math.sin(normal);y=f['lateral']-sign*half*self.side*math.cos(normal)
+        else:return None
+        return {'depth':x,'bearing':math.atan2(y,x+.158),'normal':normal,'predicted':predicted,'cross_bearing':math.atan2(y,x+.107),'root_distance':math.hypot(x+.107,y),'balls':2 if red and green else 1}
+    def choose(self,used,yaw,stamp,last_heading=None):
+        options=[]
+        for pair in self.pairs.values():
+            if set(pair['ids'])&used or math.cos(pair['heading']-yaw)<-.35:continue
+            tracks=[t for t in self.tracks if t['id'] in pair['ids']]
+            if max(stamp-t['time'] for t in tracks)>15:continue
+            depth=sum(t['distance']*math.cos(wrap(t['angle']-yaw)) for t in tracks)/2
+            if depth<-.02:continue
+            options.append((sum(t['distance'] for t in tracks)/2,pair))
+        if options:return min(options,key=lambda p:p[0])[1]
+        # A near straight continuation can be observed through a single ball
+        # while the other is occluded. Infer the missing half from gate width
+        # and the last visually measured normal, never from arena coordinates.
+        if last_heading is None or abs(wrap(last_heading-yaw))>.8:return None
+        normal=wrap(last_heading-yaw);inferred=[]
+        for ident,f in self.visible.items():
+            if ident in used or f['label'] not in ('red_ball','green_ball'):continue
+            t=next(t for t in self.tracks if t['id']==ident)
+            if t['seen']<3:continue
+            sign=1 if f['label']=='red_ball' else -1
+            x=f['forward']+sign*.17*self.side*math.sin(normal)+.107
+            y=f['lateral']-sign*.17*self.side*math.cos(normal)
+            ahead=x*math.cos(normal)+y*math.sin(normal);lateral=-x*math.sin(normal)+y*math.cos(normal)
+            if not .04<ahead<.65 or abs(lateral)>.15:continue
+            dummy=-ident-1;ids=(ident,dummy) if sign==1 else (dummy,ident)
+            pair={'ids':ids,'heading':last_heading,'width':.34,'time':stamp,'depth':x-.107,'angle':wrap(yaw+math.atan2(y,x)),'observations':3,'inferred':True}
+            inferred.append((math.hypot(x,y),pair))
+        if not inferred:return None
+        pair=min(inferred,key=lambda p:p[0])[1];self.pairs[pair['ids']]=pair;return pair
+
+    def passage(self,used,yaw,stamp):
+        for pair in self.pairs.values():
+            if set(pair['ids'])&used or pair['observations']<3:continue
+            normal=wrap(pair['heading']-yaw)
+            if math.cos(normal)<.5:continue
+            f=self.feature(pair,yaw,max_age=6.)
+            if f is None:continue
+            x=f['root_distance']*math.cos(f['cross_bearing']);y=f['root_distance']*math.sin(f['cross_bearing'])
+            ahead=x*math.cos(normal)+y*math.sin(normal)
+            lateral=-x*math.sin(normal)+y*math.cos(normal)
+            if ahead>.06:pair['pass_armed']=True
+            if pair.get('pass_armed') and -.12<ahead<-.005 and abs(lateral)<.075:
+                return pair
+        return None
+
+# Local movement between photos and through the box gap.
+class GapAssist:
+    def __init__(self,odom,yaw,center,normal):
+        ox,oy,oa=odom;self.origin=(ox,oy);self.yaw0=yaw;self.rotation=wrap(yaw-oa);self.previous_odom=odom;self.previous_imu_yaw=yaw;self.axle_position=(0.,0.)
+        cs,sn=math.cos(yaw),math.sin(yaw)
+        cx=cs*center[0]-sn*center[1];cy=sn*center[0]+cs*center[1]
+        nx,ny=math.cos(normal),math.sin(normal)
+        self.points=[(-.06*cs,-.06*sn,True),
+                     (cx-.36*nx,cy-.36*ny,False),
+                     (cx+.20*nx,cy+.20*ny,False)]
+        self.index=0;self.turning=True;self.position=(0.,0.);self.best=math.inf;self.progress=None
+    def local_position(self,odom,yaw):
+        if odom!=self.previous_odom:
+            old=self.previous_odom;dx,dy=odom[0]-old[0],odom[1]-old[1]
+            wheel_heading=old[2]+.5*wrap(odom[2]-old[2])
+            imu_heading=self.previous_imu_yaw+.5*wrap(yaw-self.previous_imu_yaw)
+            # Wheel positions already contain wheel-derived yaw. Rotate each
+            # increment using the measured IMU yaw, rather than allowing yaw
+            # drift during a turn to bend the local waypoint coordinates.
+            cs,sn=math.cos(imu_heading-wheel_heading),math.sin(imu_heading-wheel_heading)
+            ax,ay=self.axle_position;self.axle_position=(ax+cs*dx-sn*dy,ay+sn*dx+cs*dy)
+            self.previous_odom=odom;self.previous_imu_yaw=yaw
+        return (self.axle_position[0]+.051*(math.cos(yaw)-math.cos(self.yaw0)),
+                self.axle_position[1]+.051*(math.sin(yaw)-math.sin(self.yaw0)))
+    def step(self,odom,yaw,gyro,now):
+        self.position=self.local_position(odom,yaw)
+        if self.index>=len(self.points):return 0.,0.,True
+        x,y,reverse=self.points[self.index];dx,dy=x-self.position[0],y-self.position[1];distance=math.hypot(dx,dy)
+        tolerance=.012 if self.index<2 else .025
+        if distance<tolerance:
+            self.index+=1;self.turning=True;self.best=math.inf;self.progress=now;return 0.,0.,self.index==len(self.points)
+        if distance<self.best-.008:self.best=distance;self.progress=now
+        if self.progress is None:self.progress=now
+        if now-self.progress>18:raise RuntimeError('Tidak ada kemajuan waypoint bantuan celah')
+        error=wrap(math.atan2(dy,dx)+(math.pi if reverse else 0.)-yaw)
+        if self.turning:
+            # Once aligned, brake and let angular velocity settle. Continuing
+            # the minimum turn command while waiting for the gyro to slow
+            # causes repeated left/right pulses around the same heading.
+            if abs(error)<.055:
+                if abs(gyro)<.08:self.turning=False
+                return 0.,0.,False
+            return 0.,math.copysign(clamp(1.8*abs(error),.14,.55),error),False
+        if abs(error)>.45:self.turning=True;return 0.,clamp(2*error,-.55,.55),False
+        speed=min(.035 if reverse else .065,max(.015,.8*distance))*math.cos(error)**2
+        return (-speed if reverse else speed),clamp(2.4*error-.12*gyro,-.45,.45),False
+
+class GreenPhotoTransfer(GapAssist):
+    """Continuous forward transfer around blue to a green-photo stand-off."""
+    def __init__(self,odom,yaw,blue,green,initial_heading,side=1):
+        super().__init__(odom,yaw,(0.,0.),initial_heading)
+        cs,sn=math.cos(yaw),math.sin(yaw)
+        bx,by=cs*blue[0]-sn*blue[1],sn*blue[0]+cs*blue[1]
+        gx,gy=cs*green[0]-sn*green[1],sn*green[0]+cs*green[1]
+        fx,fy=math.cos(initial_heading),math.sin(initial_heading)
+        lx,ly=-side*fy,side*fx
+        # First remain on the outside of blue, then approach green at the
+        # same bearing used for the photo. No look-back to blue is necessary.
+        self.points=[(bx+.30*lx-.12*fx,by+.30*ly-.12*fy,False),
+                     (gx+.45*lx+.15*fx,gy+.45*ly+.15*fy,False)]
+        self.turning=False;self.starts=[(0.,0.),self.points[0][:2]]
+    def step(self,odom,yaw,gyro,now):
+        self.position=self.local_position(odom,yaw)
+        if self.index>=2:return 0.,0.,True
+        px,py=self.position;end=self.points[self.index];sx,sy=self.starts[self.index]
+        ux,uy=end[0]-sx,end[1]-sy;length=math.hypot(ux,uy)
+        if length<.001:raise RuntimeError('Geometri perpindahan foto tidak valid')
+        ux,uy=ux/length,uy/length;along=clamp((px-sx)*ux+(py-sy)*uy,0.,length)
+        if self.index==0 and (math.hypot(end[0]-px,end[1]-py)<.06 or along>=length):
+            self.index=1;end=self.points[1];sx,sy=self.starts[1]
+            ux,uy=end[0]-sx,end[1]-sy;length=math.hypot(ux,uy)
+            if length<.001:raise RuntimeError('Titik foto hijau tidak valid')
+            ux,uy=ux/length,uy/length;along=clamp((px-sx)*ux+(py-sy)*uy,0.,length)
+        distance=math.hypot(self.points[1][0]-px,self.points[1][1]-py)
+        if self.index==1 and distance<.025:self.index=2;return 0.,0.,True
+        remaining=length-along+(math.dist(self.points[0][:2],self.points[1][:2]) if self.index==0 else 0.)
+        if remaining<self.best-.008:self.best=remaining;self.progress=now
+        if self.progress is None:self.progress=now
+        if now-self.progress>18:raise RuntimeError('Tidak ada kemajuan menuju foto box hijau')
+        lookahead=.12;travel=min(lookahead,length-along)
+        tx,ty=sx+(along+travel)*ux,sy+(along+travel)*uy
+        if self.index==0 and travel<lookahead:
+            vx,vy=self.points[1][0]-end[0],self.points[1][1]-end[1];span=math.hypot(vx,vy)
+            extra=min(lookahead-travel,span)
+            if span>.001:tx,ty=end[0]+extra*vx/span,end[1]+extra*vy/span
+        error=wrap(math.atan2(ty-py,tx-px)-yaw)
+        w=clamp(2.2*error-.18*gyro,-.55,.55)
+        speed=min(.045,max(.012,.8*distance))*math.cos(error)**2 if abs(error)<.85 else 0.
+        return speed,w,False
+
+# Autonomous mission control.
+class Simulation(Node):
+    def __init__(self):
+        super().__init__('simulation')
+        self.course=self.declare_parameter('course','a').value;self.side=1 if self.course=='a' else -1
+        self.gap_assist_enabled=bool(self.declare_parameter('gap_waypoint_assist',True).value)
+        self.photo_transfer=None;self.gap_assist=None;self.odom_pose=None;self.odom_received=-math.inf;self.odom_stamp=None
+        self.speed=float(self.declare_parameter('speed',.10).value)
+        if not 0<self.speed<=.15:raise ValueError('speed must be in (0,.15]')
+        self.gate_stage_ids=None;self.gate_stage=None;self.gate_heading=None
+        self.images=ImageGates(self.side);self.last_gate_heading=None;self.used=set();self.gate=None;self.count=0
+        self.yaw=None;self.initial_yaw=None;self.roll=self.pitch=self.gyro=0.
+        self.imu_received=self.camera_received=-math.inf;self.last_imu_stamp=None;self.first_imu_stamp=None
+        self.stamp=None;self.objects=[];self.camera=None;self.last_frame=None
+        self.state='WAITING';self.phase='GATES';self.reason='Menunggu kamera dan IMU'
+        self.started=None;self.phase_started=time.monotonic();self.command=Twist();self.mission_id=str(time.time_ns())
+        self.capture_allowed=None;self.capture_stamp=None;self.capture_ready_stamp=None;self.capture_stage=None;self.green_arrived=False;self.capture_done=False
+        self.gap_prepare=None;self.gap_geometry_locked=False;self.gap_facing=None;self.gap_reframe=False;self.gap_heading=None;self.gap_width=None;self.search_started=None;self.cross_remaining=None;self.cross_heading=None;self.cross_observed=False;self.advance=0.;self.advance_heading=None;self.after_advance=None
+        self.pending_clearance=False;self.dock_reframe=False;self.dock_ids=None;self.dock_heading=None;self.dock_stage='SEARCH';self.dock_settle=None;self.image_error=None;self.feature_source='waiting';self.turn_stall_started=None
+        self.publisher=self.create_publisher(Twist,'/autonomous/cmd_vel',10)
+        qos=QoSProfile(depth=1,durability=DurabilityPolicy.TRANSIENT_LOCAL);self.status=self.create_publisher(String,'/autonomous/status',qos)
+        self.subs=[self.create_subscription(Imu,'/imu/data',self.imu,qos_profile_sensor_data),self.create_subscription(String,'/camera/detections',self.detect,10),self.create_subscription(String,'/camera/captures',self.captured,QoSProfile(depth=10,durability=DurabilityPolicy.TRANSIENT_LOCAL))]
+        if self.gap_assist_enabled:self.subs.append(self.create_subscription(Odometry,'/odom',self.receive_odom,1))
+        self.timer=self.create_timer(.05,self.update);self.status_timer=self.create_timer(.2,self.report)
+        self.get_logger().info('Navigasi kamera + IMU; bantuan waypoint lokal celah '+('aktif' if self.gap_assist_enabled else 'nonaktif'))
+    def receive_odom(self,m):
+        p,q=m.pose.pose.position,m.pose.pose.orientation
+        values=(p.x,p.y,q.x,q.y,q.z,q.w)
+        stamp=m.header.stamp.sec+m.header.stamp.nanosec/1e9
+        if not all(math.isfinite(v) for v in values) or not .8<sum(v*v for v in values[2:])<1.2:return
+        if self.odom_stamp is not None and stamp<=self.odom_stamp:return
+        self.odom_pose=(p.x,p.y,math.atan2(2*(q.w*q.z+q.x*q.y),1-2*(q.y*q.y+q.z*q.z)))
+        self.odom_stamp=stamp;self.odom_received=time.monotonic()
+    def assisted_gap(self):
+        if time.monotonic()-self.odom_received>.35:
+            self.reason='Menunggu odometri roda untuk bantuan celah'
+            if time.monotonic()-self.odom_received>1.:self.fail('Odometri roda terputus pada bantuan celah')
+            return
+        if self.gap_assist is None:
+            pair=self.gap_pair()
+            if pair is None:
+                self.reason='Melihat celah sebelum membuat waypoint bantuan';self.search();return
+            self.gap_assist=GapAssist(self.odom_pose,self.yaw,(pair[0]+.107,pair[1]),self.gap_heading)
+            self.gap_geometry_locked=True
+        self.feature_source='local_waypoint_wheel_odom_imu';self.reason='Mengikuti waypoint bantuan celah'
+        try:v,w,done=self.gap_assist.step(self.odom_pose,self.yaw,self.gyro,time.monotonic())
+        except RuntimeError as error:self.fail(str(error));return
+        self.command.linear.x=v;self.command.angular.z=w
+        if done:self.command=Twist();self.transition('DOCK')
+    def transfer_to_green(self):
+        age=time.monotonic()-self.odom_received
+        if age>.35:
+            self.reason='Menunggu odometri roda untuk perpindahan foto'
+            if age>1.:self.fail('Odometri roda terputus saat menuju box hijau')
+            return
+        if self.photo_transfer is None:
+            blue,green=self.box_visual('blue',1.),self.box_visual('green',1.)
+            if blue and green is None and self.gap_heading is not None and self.gap_width is not None:
+                normal=wrap(self.gap_heading-self.yaw)
+                green={'forward':blue['forward']+self.side*self.gap_width*math.sin(normal),'lateral':blue['lateral']-self.side*self.gap_width*math.cos(normal)}
+            if blue is None or green is None:
+                self.reason='Menunggu pengamatan box untuk perpindahan foto'
+                if time.monotonic()-self.phase_started>3.:self.fail('Posisi kedua box belum cukup untuk berpindah foto')
+                return
+            self.photo_transfer=GreenPhotoTransfer(self.odom_pose,self.yaw,(blue['forward']+.107,blue['lateral']),(green['forward']+.107,green['lateral']),self.initial_yaw,self.side)
+        self.feature_source='local_waypoint_wheel_odom_imu';self.reason='Maju menuju posisi foto hijau tanpa menoleh ulang ke box biru'
+        try:v,w,done=self.photo_transfer.step(self.odom_pose,self.yaw,self.gyro,time.monotonic())
+        except RuntimeError as error:self.fail(str(error));return
+        self.command.linear.x=v;self.command.angular.z=w
+        if done:self.command=Twist();self.transition('GREEN_CAPTURE')
+    def imu(self,m):
+        q=m.orientation;values=(q.x,q.y,q.z,q.w,m.angular_velocity.z)
+        if m.header.frame_id!='imu' or m.orientation_covariance[0]<0 or not all(math.isfinite(v) for v in values) or not .8<sum(v*v for v in values[:4])<1.2:self.fail('Data IMU tidak valid');return
+        stamp=m.header.stamp.sec+m.header.stamp.nanosec/1e9
+        if self.last_imu_stamp is not None and stamp<=self.last_imu_stamp:return
+        if self.last_imu_stamp is not None and 0<stamp-self.last_imu_stamp<.2:
+            self.images.predict(self.command.linear.x,m.angular_velocity.z,self.yaw,stamp-self.last_imu_stamp)
+            step=max(0.,self.command.linear.x)*(stamp-self.last_imu_stamp)
+            for pair in self.images.pairs.values():
+                observation=pair.get('crossing_observation')
+                if observation is not None:
+                    observation['remaining']-=step*math.cos(wrap(observation['heading']-self.yaw))
+            if self.cross_remaining is not None:self.cross_remaining-=step
+            self.advance=max(0.,self.advance-abs(self.command.linear.x)*(stamp-self.last_imu_stamp))
+        x,y,z,w=values[:4];norm=math.sqrt(sum(v*v for v in values[:4]));x,y,z,w=(v/norm for v in (x,y,z,w))
+        self.yaw=math.atan2(2*(w*z+x*y),1-2*(y*y+z*z));self.roll=math.atan2(2*(w*x+y*z),1-2*(x*x+y*y));self.pitch=math.asin(clamp(2*(w*y-z*x),-1.,1.));self.gyro=m.angular_velocity.z
+        if self.initial_yaw is None:self.initial_yaw=self.yaw
+        if self.first_imu_stamp is None:self.first_imu_stamp=stamp
+        self.last_imu_stamp=stamp;self.imu_received=time.monotonic()
+    def detect(self,m):
+        try:
+            d=json.loads(m.data);c=d['camera'];stamp=d['stamp'];seconds=stamp['sec']+stamp['nanosec']/1e9
+            if not c or self.yaw is None or d.get('frame_id')!='camera_optical_frame':return
+            if not all(math.isfinite(c[k]) for k in ('fx','fy','cx','cy')) or min(c['fx'],c['fy'])<=0:return
+            if self.first_imu_stamp is None or seconds-self.first_imu_stamp<1.0:return
+            if self.last_frame is not None and seconds<=self.last_frame:return
+            self.images.update(d['objects'],c,self.roll,self.pitch,self.yaw,seconds)
+            if self.count==10:self.observe_gap_geometry()
+            # Remember aligned, actually observed pairs ahead of the active
+            # gate. Closely spaced gates can leave the vertical FOV before the
+            # preceding gate has been counted. This scalar is short-lived
+            # camera clearance, not a robot position or future route.
+            for pair in self.images.pairs.values():
+                if not all(ident in self.images.visible for ident in pair['ids']):continue
+                f=self.images.feature(pair,self.yaw)
+                if f and .02<f['root_distance']<.8 and abs(f['bearing'])<.12 and abs(f['normal'])<.35:
+                    pair['crossing_observation']={'remaining':f['root_distance']-.01,'heading':wrap(self.yaw+f['cross_bearing']),'time':seconds}
+            self.objects=d['objects'];self.camera=c;self.stamp=stamp;self.last_frame=seconds;self.camera_received=time.monotonic()
+        except (ValueError,TypeError,KeyError,ZeroDivisionError):return
+    def transition(self,phase):
+        self.phase=phase;self.phase_started=time.monotonic();self.search_started=None;self.reason=phase
+        self.get_logger().info(f'Image servo: {phase}, gerbang {self.count}/10');self.report()
+    def fail(self,reason):
+        self.state='FAULT';self.reason=reason;self.command=Twist();self.publisher.publish(self.command);self.report();self.get_logger().error(reason)
+    def action_status(self):
+        now=time.monotonic();fresh=now-self.camera_received<=.6
+        red=sum(o.get('label')=='red_ball' for o in self.objects) if fresh else 0
+        green=sum(o.get('label')=='green_ball' for o in self.objects) if fresh else 0
+        v,w=self.command.linear.x,self.command.angular.z
+        if self.state=='FAULT':code,text='fault','Berhenti: gangguan navigasi'
+        elif self.state=='COMPLETED':code,text='completed','Berhenti: docking selesai'
+        elif self.state=='WAITING':code,text='waiting','Menunggu kamera dan IMU'
+        elif not fresh or now-self.imu_received>.3:code,text='sensor_wait','Berhenti: menunggu data sensor'
+        elif v>.005:
+            if w>.10:code,text='forward_left','Maju sambil belok kiri'
+            elif w<-.10:code,text='forward_right','Maju sambil belok kanan'
+            else:code,text='forward','Maju menuju tengah gerbang' if self.phase=='GATES' and self.gate else 'Maju'
+        elif v<-.005:code,text='backward','Mundur perlahan'
+        elif w>.10:code,text='turn_left','Putar kiri'
+        elif w<-.10:code,text='turn_right','Putar kanan'
+        elif self.capture_allowed:code,text='capture','Berhenti: memotret kotak '+('biru' if self.capture_allowed=='blue' else 'hijau')
+        else:code,text='stopped','Berhenti sementara'
+        return {'robot_action':code,'robot_action_text':text,'visible_red_balls':red,'visible_green_balls':green,'camera_fresh':fresh}
+
+    def report(self):
+        d={'state':self.state,'phase':self.phase,'reason':self.reason,'navigation_mode':'hybrid' if self.gap_assist_enabled else 'vision','control_strategy':'vision_with_local_box_waypoints' if self.gap_assist_enabled else 'image_servo','position_source':'wheel_odometry_local_anchor' if self.phase in ('PHOTO_TRANSFER','GAP_ASSIST') else 'none_image_features_with_short_prediction','feature_source':self.feature_source,'heading_source':'/imu/data','imu_yaw_rad':self.yaw,'imu_yaw_rate_rad_s':self.gyro,'imu_age_s':time.monotonic()-self.imu_received if self.yaw is not None else None,'mission_id':self.mission_id,'gates_passed':self.count,'total_gates':10,'capture_ready':self.count==10,'capture_ready_stamp':self.capture_ready_stamp,'capture_stage':self.capture_stage,'capture_allowed_color':self.capture_allowed,'capture_color_ready_stamp':self.capture_stamp,'green_capture_arrived':self.green_arrived,'capture_station_waypoint':None,'capture_pose':None,'capture_done':self.capture_done,'image_error_rad':self.image_error,'gap_heading_rad':self.gap_heading,'gap_width_m':self.gap_width,'gap_prepare_phase':self.gap_prepare,'docking_phase':self.dock_stage,'docking_source':'camera_blue_balls','docking_position':None,'course':self.course,'active_gate':{'ids':self.gate['ids'],'heading':self.gate['heading'],'inferred':self.gate.get('inferred',False)} if self.gate else None,'cross_remaining':self.cross_remaining}
+        d['photo_transfer_index']=self.photo_transfer.index if self.photo_transfer else None;d['gap_waypoint_assist']=self.gap_assist_enabled;d['gap_waypoint_index']=self.gap_assist.index if self.gap_assist else None
+        d.update(self.action_status());self.status.publish(String(data=json.dumps(d)))
+    def turn(self,error,limit=.55):
+        if abs(error)>.035:self.command.angular.z=math.copysign(clamp(1.8*abs(error),.14,limit),error)
+    def servo(self,error,speed=None,normal=0.):
+        self.image_error=error;self.command.angular.z=clamp(2.4*error-.60*normal-.10*self.gyro,-.65,.65)
+        self.command.linear.x=(speed or self.speed)*max(0.,math.cos(error))**3 if abs(error)<.65 else 0.
+    def search(self,direction=None):
+        if self.search_started is None:self.search_started=time.monotonic()
+        if time.monotonic()-self.search_started>35:self.fail('Target tidak ditemukan pada gambar kamera');return
+        self.feature_source='search';self.command.angular.z=(direction if direction is not None else self.side)*.27
+    def hold_heading(self,heading,speed):
+        self.feature_source='imu_clearance';self.command.linear.x=speed;self.command.angular.z=clamp(2*wrap(heading-self.yaw)-.12*self.gyro,-.35,.35)
+    def gate_entry(self,f):
+        """Regulate a camera-relative stand-off before crossing a corner gate."""
+        if self.gate_stage=='FACE':
+            self.feature_source='imu_heading_alignment'
+            error=wrap(self.gate_heading-self.yaw);self.turn(error)
+            if abs(error)<.055 and abs(self.gyro)<.07:self.gate_stage='CROSS'
+            return True
+        if self.gate_stage=='ACQUIRE':
+            error=f['bearing'] if f else wrap(self.gate.get('angle',self.yaw)-self.yaw)
+            self.feature_source='current_image' if f and not f['predicted'] else 'search'
+            self.turn(error,.45)
+            if f and not f['predicted'] and abs(error)<.12 and abs(self.gyro)<.15:self.gate_stage='CROSS'
+            return True
+        if self.gate_stage!='ENTRY':return False
+        if f is None:
+            # Reacquire the selected feature, rather than circling indefinitely
+            # in the course's default search direction.
+            self.feature_source='search'
+            self.turn(wrap(self.gate.get('angle',self.yaw)-self.yaw),.35)
+            return True
+        self.gate_heading=self.gate['heading']
+        normal=wrap(self.gate_heading-self.yaw)
+        x=f['root_distance']*math.cos(f['cross_bearing'])
+        y=f['root_distance']*math.sin(f['cross_bearing'])
+        # Axle-relative error to a stand-off configuration, recomputed each
+        # frame. No world position or path is constructed.
+        ex=x+.051-.431*math.cos(normal);ey=y-.431*math.sin(normal)
+        residual=math.hypot(ex,ey)
+        self.feature_source='short_prediction' if f['predicted'] else 'current_image'
+        if residual<.045:
+            self.gate_stage='FACE';self.gate_heading=self.gate['heading'];return True
+        error=math.atan2(ey,ex);direction=1.
+        if abs(error)>math.pi/2:direction=-1.;error=wrap(error+math.pi)
+        self.image_error=error;self.command.angular.z=clamp(2*error-.1*self.gyro,-.5,.5)
+        if abs(error)<.55:self.command.linear.x=direction*min(.045,.7*residual)*math.cos(error)**2
+        return True
+    def gates(self):
+        passage=self.images.passage(self.used,self.yaw,self.last_frame)
+        # When the aligned pair leaves the narrow vertical FOV, crossing is
+        # also confirmed by completing the camera-measured short advance with
+        # IMU heading held. Predictions alone cannot arm this confirmation.
+        if passage is None and self.gate is not None and self.cross_observed and self.cross_remaining is not None and self.cross_remaining<=0:
+            if abs(wrap(self.cross_heading-self.yaw))<.1 and abs(self.gyro)<.1:passage=self.gate
+        if passage is not None:
+            self.used.update(passage['ids']);self.last_gate_heading=passage['heading'];self.count+=1;self.search_started=None
+            if self.gate is None or set(self.gate['ids'])&self.used:
+                self.gate=None;self.cross_remaining=None;self.cross_observed=False;self.pending_clearance=True
+            self.get_logger().info(f'Gerbang image servo dilewati: {self.count}/10')
+            if self.count==10:self.capture_ready_stamp=dict(self.stamp);self.capture_stage='blue';self.advance=.14;self.advance_heading=self.yaw;self.after_advance='BLUE_CAPTURE';self.transition('CLEAR_VIEW');return
+            self.report()
+        if self.cross_remaining is not None and self.cross_remaining<-.15:
+            self.fail('Lintasan gerbang belum terkonfirmasi oleh fitur kamera');return
+        if self.gate is None:
+            self.gate=self.images.choose(self.used,self.yaw,self.last_frame,self.last_gate_heading)
+            if self.gate:self.get_logger().info(f"Gerbang dipilih #{self.count+1}: {self.gate['ids']}")
+        if self.pending_clearance:
+            self.pending_clearance=False
+            if self.gate is None or abs(wrap(self.gate['heading']-self.yaw))>.65:
+                self.advance=.125;self.advance_heading=self.yaw;self.after_advance='GATES';self.transition('CLEAR_VIEW');return
+        if self.gate is None:self.reason='Mencari pasangan bola pada gambar';self.search();return
+        updated=self.images.pairs.get(self.gate['ids'])
+        if updated:self.gate=updated
+        f=self.images.feature(self.gate,self.yaw)
+        if self.gate_stage_ids!=self.gate['ids']:
+            self.gate_stage_ids=self.gate['ids'];self.gate_heading=self.gate['heading']
+            previous=self.last_gate_heading if self.last_gate_heading is not None else self.initial_yaw
+            observation=self.gate.get('crossing_observation')
+            observed_crossing=observation and 0<observation['remaining']<.65 and self.last_frame-observation['time']<6 and abs(wrap(observation['heading']-self.yaw))<.15
+            self.gate_stage='ENTRY' if previous is not None and abs(wrap(self.gate_heading-previous))>.65 else ('CROSS' if observed_crossing else 'ACQUIRE')
+        if self.gate_entry(f):
+            self.reason='Mengambil posisi pendekatan gerbang' if self.gate_stage=='ENTRY' else ('Menghadap pasangan bola sebelum maju' if self.gate_stage=='ACQUIRE' else 'Menyelaraskan arah gerbang dengan IMU')
+            if f is not None:self.search_started=None
+            elif self.search_started is None:self.search_started=time.monotonic()
+            elif time.monotonic()-self.search_started>15:self.fail('Gerbang pendekatan tidak terlihat kembali')
+            return
+        observation=self.gate.get('crossing_observation')
+        if self.cross_remaining is None and observation and 0<observation['remaining']<.65 and self.last_frame-observation['time']<6 and abs(wrap(observation['heading']-self.yaw))<.15:
+            self.cross_remaining=observation['remaining'];self.cross_heading=observation['heading'];self.cross_observed=True
+        if f:
+            self.gate['angle']=wrap(self.yaw+f['bearing']);self.feature_source='short_prediction' if f['predicted'] else 'current_image'
+            self.search_started=None;self.reason='Prediksi fitur saat bola sesaat keluar gambar' if f['predicted'] else 'Mengoreksi arah dari posisi bola pada gambar';self.servo(f['bearing'],self.speed/(1+4*abs(f['bearing'])+2*abs(f['normal'])),normal=f['normal'])
+            root_range=f['depth']+.107
+            if .02<root_range<.43 and abs(f['bearing'])<(.26 if root_range<.16 else .12) and abs(f['normal'])<1.2:
+                if not f['predicted']:
+                    self.cross_remaining=f['root_distance']-.01;self.cross_heading=wrap(self.yaw+f['cross_bearing']);self.cross_observed=True
+            if root_range<.15 and self.cross_remaining is not None:self.hold_heading(self.cross_heading,min(.06,self.speed))
+        elif self.cross_remaining is not None:
+            self.reason='Melintasi bagian gerbang di luar pandangan; heading IMU';self.hold_heading(self.cross_heading,min(.06,self.speed))
+        else:
+            self.reason='Mencari kembali bola gerbang pada gambar'
+            self.feature_source='search';self.turn(wrap(self.gate.get('angle',self.yaw)-self.yaw),.4)
+            if self.search_started is None:self.search_started=time.monotonic()
+            elif time.monotonic()-self.search_started>15:self.fail('Pasangan gerbang belum terlihat kembali')
+    def boxes(self,color):
+        return max((o for o in self.objects if o['label']==color+'_box'),key=lambda o:o['area_px'],default=None)
+    def photograph(self,color):
+        box=self.boxes(color)
+        if box is None:self.capture_allowed=None;self.search();return
+        self.search_started=None
+        error=bearing(box,self.camera);height=box['bbox'][3]/self.camera['fy']
+        if color=='blue' and height<.115:self.servo(error,.055);return
+        self.turn(error,.4)
+        visible=box['bbox'][0]>3 and box['bbox'][0]+box['bbox'][2]<2*self.camera['cx']-3
+        if abs(error)<.06 and abs(self.gyro)<.07 and visible:
+            if self.capture_allowed!=color:self.capture_stamp=dict(self.stamp)
+            self.capture_allowed=color;self.green_arrived=color=='green';self.report()
+        else:self.capture_allowed=None
+    def captured(self,m):
+        try:d=json.loads(m.data)
+        except (ValueError,TypeError):return
+        if self.state!='RUNNING' or d.get('event')!='box_captured' or d.get('mission_id')!=self.mission_id or d.get('color')!=self.capture_allowed:return
+        self.capture_allowed=None;self.capture_stamp=None
+        if self.capture_stage=='blue':
+            self.capture_stage='green'
+            if self.gap_assist_enabled:
+                self.photo_transfer=None;self.transition('PHOTO_TRANSFER')
+            else:self.transition('GAP_APPROACH')
+        else:
+            self.capture_stage=None;self.capture_done=True
+            if self.gap_assist_enabled:
+                self.gap_assist=None;self.transition('GAP_ASSIST');return
+            self.gap_prepare='BACKOFF';self.gap_geometry_locked=self.gap_heading is not None
+            self.advance=.05;self.advance_heading=self.yaw
+            self.transition('GAP_REFRAME')
+    def box_visual(self,color,max_age=5.):
+        visible=[f for f in self.images.visible.values() if f['label']==color+'_box']
+        if visible:return dict(min(visible,key=lambda f:f['forward']),predicted=False)
+        tracks=[t for t in self.images.tracks if t['label']==color+'_box' and self.last_frame-t['time']<max_age]
+        if not tracks:return None
+        t=max(tracks,key=lambda t:t['time']);a=wrap(t['angle']-self.yaw)
+        return {'forward':t['distance']*math.cos(a),'lateral':t['distance']*math.sin(a),'bearing':a,'predicted':True}
+    def observe_gap_geometry(self):
+        if self.gap_geometry_locked:return
+        blue=[f for f in self.images.visible.values() if f['label']=='blue_box']
+        green=[f for f in self.images.visible.values() if f['label']=='green_box']
+        if not blue or not green:return
+        b,g=blue[0],green[0];dx=g['forward']-b['forward'];dy=g['lateral']-b['lateral'];width=math.hypot(dx,dy)
+        if not .30<width<.65:return
+        heading=wrap(self.yaw+math.atan2(self.side*dx,-self.side*dy))
+        self.gap_heading=heading if self.gap_heading is None else wrap(self.gap_heading+.15*wrap(heading-self.gap_heading))
+        self.gap_width=width if self.gap_width is None else .85*self.gap_width+.15*width
+    def gap_pair(self):
+        if self.gap_heading is None or self.gap_width is None:return None
+        blue,green=self.box_visual('blue',0.),self.box_visual('green',0.)
+        if blue is None and green is None:return None
+        normal=wrap(self.gap_heading-self.yaw)
+        dx=self.side*self.gap_width*math.sin(normal);dy=-self.side*self.gap_width*math.cos(normal)
+        if blue is None:blue={'forward':green['forward']-dx,'lateral':green['lateral']-dy}
+        if green is None:green={'forward':blue['forward']+dx,'lateral':blue['lateral']+dy}
+        return (blue['forward']+green['forward'])/2,(blue['lateral']+green['lateral'])/2
+    def gap_corridor(self,x,y):
+        ray=math.atan2(y,x+.107);distance=math.hypot(x+.107,y)
+        normal=wrap(self.gap_heading-self.yaw)
+        # Half gate separation projected perpendicular to the approach ray;
+        # reserve 9 cm robot half-width + 7.4 cm box radius + 2.6 cm margin.
+        clearance=.5*self.gap_width*math.cos(wrap(ray-normal))
+        return .35<distance<.85 and clearance>.19
+    def reframe_gap(self):
+        if self.gap_prepare=='BACKOFF':
+            if self.advance>0:
+                self.reason='Mundur sedikit untuk memberi ruang putar di samping box'
+                self.hold_heading(self.advance_heading,-.035);return
+            self.gap_prepare='FACE';self.advance=.15
+        pair=self.gap_pair()
+        if pair and self.gap_corridor(*pair):
+            self.command=Twist();self.gap_facing='RAY';self.transition('GAP_PASS');return
+        if self.gap_heading is None:
+            self.observe_gap_geometry();self.reason='Mengamati arah celah sebelum menyiapkan posisi';self.search();return
+        self.gap_geometry_locked=True
+        if self.gap_prepare=='FACE':
+            self.reason='Menghadap arah celah sebelum mundur';self.feature_source='imu_heading_alignment'
+            error=wrap(self.gap_heading-self.yaw);self.turn(error,.45)
+            if abs(error)<.055 and abs(self.gyro)<.07:
+                self.gap_prepare='RETREAT';self.advance_heading=self.gap_heading
+            return
+        if self.advance<=0:
+            self.command=Twist();self.transition('GAP_PASS');return
+        self.reason='Membuka sudut pandang celah dengan mundur terarah'
+        self.hold_heading(self.advance_heading,-.035)
+    def gap(self):
+        if self.phase=='GAP_PASS' and self.gap_facing=='NORMAL':
+            normal=wrap(self.gap_heading-self.yaw);self.turn(normal,.3)
+            self.reason='Menyelesaikan penyelarasan arah ke celah'
+            if abs(normal)>.055 or abs(self.gyro)>.07:return
+            self.gap_facing='RAY'
+        if self.phase=='GAP_APPROACH':
+            green=self.box_visual('green');blue=self.box_visual('blue')
+            if green is None:
+                self.reason='Melihat kembali kotak hijau sebelum bergerak'
+                previous=self.box_visual('green',20.)
+                if previous:self.turn(previous['bearing'],.45)
+                else:self.search()
+                return
+            if blue is None:
+                previous=self.box_visual('blue',20.)
+                if previous:
+                    bx,by=previous['forward']+.107,previous['lateral'];radius=math.hypot(bx,by);angle=math.atan2(by,bx)
+                    target=math.atan2(green['lateral'],green['forward']+.158)
+                    half=math.asin(min(.99,.34/max(.341,radius)))+.10
+                    if bx>-.18 and radius<.75 and abs(wrap(target-angle))<half:
+                        self.reason='Melihat kembali kotak biru agar lintasan tetap aman';self.feature_source='search'
+                        self.turn(previous['bearing'],.45);return
+            self.search_started=None
+            self.feature_source='short_prediction' if green.get('predicted') or (blue and blue.get('predicted')) else 'current_image'
+            error=math.atan2(green['lateral'],green['forward']+.158)
+            distance=math.hypot(green['forward']+.107,green['lateral'])
+            if blue:
+                bx,by=blue['forward']+.107,blue['lateral'];radius=math.hypot(bx,by);angle=math.atan2(by,bx)
+                half=math.asin(min(.99,.34/max(.341,radius)))+.10
+                if bx>-.05 and radius<.75 and abs(wrap(error-angle))<half:
+                    error=angle-self.side*half
+            self.reason='Menuju gambar kotak hijau sambil menjauhi kotak biru';self.servo(error,.045)
+            visible_green=self.boxes('green')
+            if distance<.48 and visible_green and abs(bearing(visible_green,self.camera))<.1:
+                self.command=Twist();self.transition('GREEN_CAPTURE')
+            return
+        blue,green=self.box_visual('blue',0.),self.box_visual('green',0.)
+        if blue is not None and green is not None and not self.gap_geometry_locked:
+            dx=green['forward']-blue['forward'];dy=green['lateral']-blue['lateral'];nx,ny=-self.side*dy,self.side*dx
+            heading=wrap(self.yaw+math.atan2(ny,nx));width=math.hypot(dx,dy)
+            if .30<width<.65:
+                self.gap_heading=heading if self.gap_heading is None else wrap(self.gap_heading+.15*wrap(heading-self.gap_heading))
+                self.gap_width=width if self.gap_width is None else .85*self.gap_width+.15*width
+        if self.gap_heading is not None and ((blue is None)!=(green is None)):
+            normal=wrap(self.gap_heading-self.yaw);dx=self.side*self.gap_width*math.sin(normal);dy=-self.side*self.gap_width*math.cos(normal)
+            if blue is None:blue={'forward':green['forward']-dx,'lateral':green['lateral']-dy,'predicted':green.get('predicted',False)}
+            else:green={'forward':blue['forward']+dx,'lateral':blue['lateral']+dy,'predicted':blue.get('predicted',False)}
+        if blue is None or green is None:
+            blue,green=self.box_visual('blue',5.),self.box_visual('green',5.)
+            if self.gap_heading is not None and ((blue is None)!=(green is None)):
+                normal=wrap(self.gap_heading-self.yaw);dx=self.side*self.gap_width*math.sin(normal);dy=-self.side*self.gap_width*math.cos(normal)
+                if blue is None:blue={'forward':green['forward']-dx,'lateral':green['lateral']-dy,'predicted':green.get('predicted',False)}
+                else:green={'forward':blue['forward']+dx,'lateral':blue['lateral']+dy,'predicted':blue.get('predicted',False)}
+        if blue is None or green is None:
+            self.reason='Mencari kembali tepi celah pada gambar'
+            if self.gap_heading is None:self.search()
+            else:self.turn(wrap(self.gap_heading-self.yaw),.4)
+            return
+        self.search_started=None
+        self.feature_source='short_prediction' if blue.get('predicted') or green.get('predicted') else 'current_image'
+        dx=green['forward']-blue['forward'];dy=green['lateral']-blue['lateral'];nx,ny=-self.side*dy,self.side*dx
+        x=(blue['forward']+green['forward'])/2;y=(blue['lateral']+green['lateral'])/2
+        if self.gap_heading is None:
+            width=math.hypot(dx,dy)
+            if not .25<width<.75:self.search();return
+            self.gap_heading=wrap(self.yaw+math.atan2(ny,nx));self.gap_width=width
+        normal=wrap(self.gap_heading-self.yaw)
+        if self.gap_facing=='RAY':
+            ray=math.atan2(y,x+.158);self.turn(ray,.35);self.reason='Memusatkan gambar celah sebelum maju'
+            if abs(ray)<.055 and abs(self.gyro)<.07:
+                self.advance=math.hypot(x+.107,y)+.16;self.advance_heading=wrap(self.yaw+ray);self.after_advance='DOCK';self.transition('CLEAR_VIEW')
+            return
+        # Once the observed slot is inside a safe approach cone, center its
+        # image ray rather than chase an unnecessarily exact entry position.
+        axle_forward=x+.158
+        along=axle_forward*math.cos(normal)+y*math.sin(normal)
+        across=-axle_forward*math.sin(normal)+y*math.cos(normal)
+        if self.gap_corridor(x,y):
+            self.gap_facing='RAY'
+            ray=math.atan2(y,axle_forward);self.turn(ray,.35)
+            self.reason='Menghadap celah yang terlihat pada gambar'
+            if abs(ray)<.055 and abs(self.gyro)<.07:
+                self.advance=math.hypot(x+.107,y)+.16;self.advance_heading=wrap(self.yaw+ray);self.after_advance='DOCK';self.transition('CLEAR_VIEW')
+            return
+        # Desired image configuration keeps the entire gap visible at standoff.
+        desired=.36+.051
+        ex=x+.158-desired*math.cos(normal);ey=y-desired*math.sin(normal)
+        residual=math.hypot(ex,ey);error=math.atan2(ey,ex);self.image_error=error
+        self.reason='Menyelaraskan kedua kotak pada gambar sebelum melewati celah'
+        if residual>.025:
+            direction=1.
+            if abs(error)>math.pi/2:direction=-1.;error=wrap(error+math.pi)
+            self.command.angular.z=clamp(2*error,-.45,.45)
+            self.command.linear.x=direction*min(.04,max(.01,.7*residual))*max(0.,math.cos(error))**2 if abs(error)<.6 else 0.
+        else:
+            self.gap_facing='NORMAL';self.turn(normal,.3)
+    def dock_front(self):
+        blues=sorted((f for f in self.images.visible.values() if f['label']=='blue_ball'),key=lambda f:math.hypot(f['forward'],f['lateral']))[:3]
+        middle=None
+        if len(blues)>=3:
+            row=sorted(blues,key=lambda f:f['lateral']);self.dock_ids=[f['id'] for f in row];middle=row[1]
+        elif self.dock_ids and len(blues)==2:
+            row=sorted(blues,key=lambda f:f['lateral'])
+            if row[1]['lateral']-row[0]['lateral']>.11:
+                middle={'forward':sum(f['forward'] for f in row)/2,'lateral':sum(f['lateral'] for f in row)/2}
+            else:middle=min(row,key=lambda f:abs(f['lateral']))
+        elif self.dock_ids and len(blues)==1:
+            f=blues[0]
+            if abs(f['lateral'])<.035 or f['id']==self.dock_ids[1]:middle=f
+        if middle is None:
+            self.reason='Mencari pusat bola biru untuk docking depan';self.search(-self.side);return
+        self.search_started=None;self.dock_stage='APPROACH';self.feature_source='current_image'
+        ray=math.atan2(middle['lateral'],middle['forward']+.158)
+        self.image_error=ray;self.dock_heading=wrap(self.yaw+ray)
+        self.reason='Memusatkan bola biru dan mendekat dari depan'
+        if middle['forward']<=.30 and abs(ray)<.06 and abs(self.gyro)<.10:
+            distance=math.hypot(middle['forward']+.107,middle['lateral'])
+            self.advance=max(0.,distance-.277);self.command=Twist();self.dock_stage='CLOSE';return
+        self.command.angular.z=clamp(2.4*ray-.15*self.gyro,-.45,.45)
+        # Leave enough visible range to settle bearing before the final short
+        # advance. A frontal dock does not need a world-position reframe.
+        if middle['forward']>.22 and abs(ray)<.5:
+            self.command.linear.x=(.04 if middle['forward']>.30 else .025)*math.cos(ray)**3
+    def dock(self):
+        if self.dock_stage=='CLOSE':
+            self.reason='Penyelesaian pendek saat bola keluar bawah FOV C930e'
+            if self.advance>0:self.hold_heading(self.dock_heading,.025)
+            else:self.command=Twist();self.dock_stage='SETTLE'
+            return
+        if self.dock_stage in ('ALIGN','SETTLE'):
+            self.feature_source='imu_heading_alignment'
+            target=self.dock_heading
+            e=wrap(target-self.yaw);self.turn(e,.35)
+            if abs(e)<.055 and abs(self.gyro)<.07:
+                if self.dock_settle is None:self.dock_settle=time.monotonic()
+                elif time.monotonic()-self.dock_settle>.7:self.state='COMPLETED';self.reason='Docking image servo selesai';self.report()
+            else:self.dock_settle=None
+            return
+        if self.dock_stage=='FACE':
+            normal=wrap(self.dock_heading-self.yaw);self.turn(normal,.3)
+            self.reason='Menyelesaikan arah pendekatan docking'
+            if abs(normal)>.055 or abs(self.gyro)>.07:return
+        self.dock_front()
+    def update(self):
+        now=time.monotonic();previous_angular=self.command.angular.z;self.command=Twist()
+        if self.state in ('COMPLETED','FAULT'):self.publisher.publish(self.command);return
+        if self.yaw is None or self.stamp is None:self.publisher.publish(self.command);return
+        if now-self.imu_received>1. or now-self.camera_received>3.:self.fail('Kamera atau IMU terputus');return
+        if now-self.imu_received>.3 or now-self.camera_received>.6:self.publisher.publish(self.command);return
+        if abs(previous_angular)>.25 and abs(self.gyro)<.03:
+            if self.turn_stall_started is None:self.turn_stall_started=now
+            elif now-self.turn_stall_started>3.:self.fail('Robot tidak berputar sesuai perintah; periksa kontak rintangan');return
+        else:self.turn_stall_started=None
+        self.feature_source='current_image'
+        if self.started is None:self.started=now;self.state='RUNNING';self.transition('GATES')
+        if now-self.started>600:self.fail('Batas waktu image servo tercapai');return
+        if self.phase=='GATES':self.gates()
+        elif self.phase=='CLEAR_VIEW':
+            if self.advance>0:self.hold_heading(self.advance_heading,.05)
+            else:self.transition(self.after_advance)
+        elif self.phase in ('BLUE_CAPTURE','GREEN_CAPTURE'):self.photograph('blue' if self.phase=='BLUE_CAPTURE' else 'green')
+        elif self.phase=='PHOTO_TRANSFER':self.transfer_to_green()
+        elif self.phase=='GAP_ASSIST':self.assisted_gap()
+        elif self.phase=='GAP_REFRAME':self.reframe_gap()
+        elif self.phase in ('GAP_APPROACH','GAP_PASS'):self.gap()
+        elif self.phase=='DOCK':self.dock()
+        self.publisher.publish(self.command)
+
+def main():
+    rclpy.init();node=Simulation()
+    try:rclpy.spin(node)
+    except (KeyboardInterrupt,ExternalShutdownException):pass
+    finally:
+        signal.signal(signal.SIGINT,signal.SIG_IGN)
+        if rclpy.ok():node.publisher.publish(Twist())
+        node.destroy_node()
+        if rclpy.ok():rclpy.shutdown()
+if __name__=='__main__':main()
