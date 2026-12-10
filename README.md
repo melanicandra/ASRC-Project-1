@@ -1,26 +1,22 @@
-<div align="center">
+# Autonomous Mobile Robot — ASRC Project 1
 
-# Autonomous Mobile Robot
-### Camera-Based Navigation, Object Perception and Mission Control
+This project presents the implementation of an autonomous mobile robot using ROS 2 and Gazebo Harmonic. The system integrates camera-based perception, autonomous navigation, sensor feedback, and motion control to complete a series of predefined missions in a simulated environment.
 
-**ASRC — Project 1 | Politeknik Negeri Batam**
+## Student Information
 
-![Ubuntu](https://img.shields.io/badge/Ubuntu-24.04-E95420?logo=ubuntu&logoColor=white)
-![ROS 2](https://img.shields.io/badge/ROS_2-Jazzy-22314E?logo=ros)
-![Gazebo](https://img.shields.io/badge/Gazebo-Harmonic-orange)
-![OpenCV](https://img.shields.io/badge/OpenCV-Computer_Vision-5C3EE8?logo=opencv)
-![Python](https://img.shields.io/badge/Python-3-3776AB?logo=python&logoColor=white)
+| Information | Details |
+|---|---|
+| Name | Melani Candra S |
+| Student ID | 4222401034 |
+| Study Program | Robotics Engineering |
+| Course | Intelligent Robot Architecture and Systems |
+| Institution | Politeknik Negeri Batam |
 
-**Melani Candra S — 4222401034**  
-Robotics Engineering · Intelligent Robot Architecture and Systems
+## Simulation Preview
 
-<img src="docs/images/simulation.png" alt="ASRC robot simulation" width="85%">
+![Autonomous Robot Simulation](docs/images/simulation.png)
 
-*Autonomous mobile robot simulation in Gazebo.*
-
-[Overview](#1-project-overview) · [Architecture](#3-system-architecture) · [Algorithms](#5-computer-vision-and-perception) · [Installation](#10-installation) · [Results](#12-simulation-documentation)
-
-</div>
+*Autonomous navigation and object detection using Gazebo, RViz2, and OpenCV.*
 
 ---
 
