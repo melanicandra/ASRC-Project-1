@@ -219,7 +219,7 @@ The vision node publishes a list of detected objects with labels such as `red_ba
 
 Image-based visual servoing uses observed image features as feedback for motion control. Given a horizontal object center $u$, camera principal point $c_x$, and focal length $f_x$ in pixels, the implementation computes a target bearing using:
 
-$$\theta = \operatorname{atan2}(c_x-u, f_x)$$
+$$\theta = \mathrm{atan2}(c_x-u, f_x)$$
 
 An object located away from the camera center produces a nonzero bearing. The robot rotates to reduce the relevant target error. The navigation code also estimates relative depth and lateral position using object geometry and compensates for camera offsets and orientation. Short-term feature prediction helps during partial occlusion; predicted observations alone do not establish successful gate passage.
 
@@ -227,7 +227,7 @@ An object located away from the camera center produces a nonzero bearing. The ro
 
 The `servo()` function uses the following angular feedback law:
 
-$$\omega = \operatorname{clip}(2.4e-0.60n-0.10g, -0.65, 0.65)$$
+$$\omega = \mathrm{clip}(2.4e-0.60n-0.10g, -0.65, 0.65)$$
 
 | Symbol | Meaning |
 |---|---|
